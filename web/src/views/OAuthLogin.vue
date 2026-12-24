@@ -73,7 +73,16 @@ const defaultCfg: ExportSettings = {
   group_ids: [],
 }
 
-const target = ref<'sub2api' | 'cpa'>('sub2api')
+type ExportTarget = 'sub2api' | 'cpa' | 'cpr'
+const target = ref<ExportTarget>('sub2api')
+
+function targetLabel(value: ExportTarget) {
+  return value === 'cpa' ? 'CPA' : value === 'cpr' ? 'CPR' : 'sub2api'
+}
+
+function targetJson(value: any, format: ExportTarget) {
+  return format === 'cpa' ? value.cpa_json : format === 'cpr' ? value.cpr_json : value.sub2api_json
+}
 const accounts = ref<OAuthAcc[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -310,7 +319,7 @@ async function generateAuthUrl(acc: { id: number; email: string } | null) {
     callbackInput.value = ''
     totpCode.value = j.account?.totp_code || ''
     totpTtl.value = j.account?.totp_ttl || 0
-    setNotice(`已为 ${acc ? acc.email : '当前会话'} 生成 ${target.value === 'cpa' ? 'CPA' : 'sub2api'} 授权链接`)
+    setNotice(`已为 ${acc ? acc.email : '当前会话'} 生成 ${targetLabel(target.value)} 授权链接`)
     pollLogs()
     return j
   } catch {
@@ -350,9 +359,9 @@ async function exchangeManualCallback() {
     callbackInput.value = ''
     setNotice(`授权成功：${j.token.email} (${j.token.plan_type})`)
     const fmt = target.value
-    previewTitle.value = `${j.token.email} (${fmt === 'cpa' ? 'CPA' : 'sub2api'} 格式)`
-    previewFilename.value = fmt === 'cpa' ? `codex-${j.token.email}.json` : `sub2api-${j.token.email}.json`
-    previewJson.value = JSON.stringify(fmt === 'cpa' ? j.cpa_json : j.sub2api_json, null, 2)
+    previewTitle.value = `${j.token.email} (${targetLabel(fmt)} 格式)`
+    previewFilename.value = fmt === 'cpa' ? `codex-${j.token.email}.json` : fmt === 'cpr' ? `cpr-${j.token.email}.json` : `sub2api-${j.token.email}.json`
+    previewJson.value = JSON.stringify(targetJson(j, fmt), null, 2)
     await fetchAccounts()
     pollLogs()
   } catch {
@@ -399,9 +408,9 @@ async function autoLoginOne(acc: { id: number; email: string }, sessionId = '') 
     rowStatus.value = { ...rowStatus.value, [id]: { state: 'ok', text: `已授权 · ${j.token.plan_type}` } }
     setNotice(`自动授权成功：${j.token.email} (${j.token.plan_type})`)
     const fmt = target.value
-    previewTitle.value = `${j.token.email} (${fmt === 'cpa' ? 'CPA' : 'sub2api'} 格式)`
-    previewFilename.value = fmt === 'cpa' ? `codex-${j.token.email}.json` : `sub2api-${j.token.email}.json`
-    previewJson.value = JSON.stringify(fmt === 'cpa' ? j.cpa_json : j.sub2api_json, null, 2)
+    previewTitle.value = `${j.token.email} (${targetLabel(fmt)} 格式)`
+    previewFilename.value = fmt === 'cpa' ? `codex-${j.token.email}.json` : fmt === 'cpr' ? `cpr-${j.token.email}.json` : `sub2api-${j.token.email}.json`
+    previewJson.value = JSON.stringify(targetJson(j, fmt), null, 2)
     await fetchAccounts()
     pollLogs()
     return true
@@ -458,7 +467,7 @@ async function runBatchAutoLogin() {
   }
 }
 
-async function previewExport(fmt?: 'sub2api' | 'cpa', ids: number[] | null = null) {
+async function previewExport(fmt?: ExportTarget, ids: number[] | null = null) {
   const useFmt = fmt || target.value
   const useIds = ids || (selected.value.size ? Array.from(selected.value) : null)
   try {
@@ -470,15 +479,15 @@ async function previewExport(fmt?: 'sub2api' | 'cpa', ids: number[] | null = nul
     const j = await r.json()
     if (!r.ok || !j.ok) return setNotice(j.error || '暂无可导出的已授权账号', true)
     previewFilename.value = j.filename
-    previewTitle.value = `${useFmt === 'cpa' ? 'CPA' : 'sub2api'} 格式预览（共 ${j.count} 个账号）`
+    previewTitle.value = `${targetLabel(useFmt)} 格式预览（共 ${j.count} 个账号）`
     previewJson.value = JSON.stringify(j.data, null, 2)
-    setNotice(`已生成 ${useFmt === 'cpa' ? 'CPA' : 'sub2api'} JSON（${j.count} 个账号）`)
+    setNotice(`已生成 ${targetLabel(useFmt)} JSON（${j.count} 个账号）`)
   } catch {
     setNotice('导出预览请求异常', true)
   }
 }
 
-function downloadExport(fmt?: 'sub2api' | 'cpa', ids: number[] | null = null) {
+function downloadExport(fmt?: ExportTarget, ids: number[] | null = null) {
   const useFmt = fmt || target.value
   const useIds = ids || (selected.value.size ? Array.from(selected.value) : null)
   const qs =
@@ -644,7 +653,7 @@ onUnmounted(() => {
   <div class="head">
     <div>
       <h1>授权登录与 JSON 导出</h1>
-      <p>选择账号，生成 sub2api 或 CPA 授权链接并完成登录，导出对应格式 JSON 或一键推送</p>
+      <p>选择账号，生成 sub2api、CPA 或 CPR 授权链接并完成登录，导出对应格式 JSON</p>
     </div>
     <div class="row">
       <select
@@ -671,7 +680,7 @@ onUnmounted(() => {
         {{ pushingSub2 ? '导入中…' : '一键导入 sub2api' }}
       </button>
       <button class="btn-plain" @click="downloadExport(target)">
-        {{ target === 'cpa' ? '导出 CPA JSON' : '导出 sub2api JSON' }}
+        {{ `导出 ${targetLabel(target)} JSON` }}
       </button>
       <button class="btn-ghost" @click="previewExport(target)">预览 JSON</button>
     </div>
@@ -707,12 +716,24 @@ onUnmounted(() => {
         生成 OpenAI Codex OAuth 授权链接，完成后导出 CPA 标准 codex JSON（多账号自动打包 ZIP）
       </div>
     </div>
+    <div class="card oauth-target-card" :class="{ active: target === 'cpr' }" @click="target = 'cpr'">
+      <div class="oauth-target-head">
+        <div class="oauth-target-title">
+          <span class="oauth-dot"></span>
+          <strong>CPR 授权模式</strong>
+          <span class="tag ok">CPR v1</span>
+        </div>
+      </div>
+      <div class="muted" style="font-size: 12px; margin-top: 6px">
+        直接导出 Codex Proxy RS 官方账号文件，可导入 CPR 管理端账号池
+      </div>
+    </div>
   </div>
 
   <div v-if="activeAuth" class="card" style="margin-bottom: 14px">
     <div class="row" style="justify-content: space-between; margin-bottom: 10px">
       <div class="row">
-        <strong>当前授权会话 · {{ activeAuth.target === 'cpa' ? 'CPA' : 'sub2api' }}</strong>
+        <strong>当前授权会话 · {{ targetLabel(activeAuth.target as ExportTarget) }}</strong>
         <span v-if="activeAuth.account" class="tag ok">{{ activeAuth.account.email }}</span>
       </div>
       <div class="row">
@@ -780,6 +801,7 @@ onUnmounted(() => {
       <div class="row">
         <button class="btn-ghost oauth-mini" @click="previewExport('sub2api')">切到 sub2api</button>
         <button class="btn-ghost oauth-mini" @click="previewExport('cpa')">切到 CPA</button>
+        <button class="btn-ghost oauth-mini" @click="previewExport('cpr')">切到 CPR</button>
         <button class="btn-plain oauth-mini" @click="copyText(previewJson, '已复制 JSON')">复制 JSON</button>
         <button class="btn-primary oauth-mini" @click="downloadPreview">下载 JSON</button>
         <button class="btn-ghost oauth-mini" @click="previewJson = ''">关闭</button>

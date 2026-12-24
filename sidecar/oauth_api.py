@@ -48,6 +48,7 @@ IMPERSONATE = "chrome136"
 TARGET_URLS = {
     "sub2api": os.environ.get("SUB2API_BASE_URL", "https://your-sub2api.example.com"),
     "cpa": os.environ.get("CPA_BASE_URL", "https://your-cpa.example.com"),
+    "cpr": os.environ.get("CPR_BASE_URL", "https://your-cpr.example.com"),
 }
 
 SESSIONS = {}
@@ -80,6 +81,11 @@ def log_since(n):
 def iso_now(offset_seconds=0):
     dt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=offset_seconds)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def normalize_export_target(value):
+    value = str(value or "").strip().lower()
+    return value if value in ("sub2api", "cpa", "cpr") else "sub2api"
 
 
 DEFAULT_EXPORT_SETTINGS = {
@@ -412,7 +418,7 @@ def cleanup_sessions():
 
 def create_oauth_session(account_id, email, target="sub2api"):
     cleanup_sessions()
-    target = "cpa" if str(target).lower() == "cpa" else "sub2api"
+    target = normalize_export_target(target)
     verifier, challenge = make_pkce()
     state = secrets.token_urlsafe(24)
     session_id = secrets.token_hex(16)
@@ -768,6 +774,40 @@ def to_cpa_json(rec):
         "type": "codex",
         "expired": rec["expires_at"] or iso_now(864000),
         "plan_type": rec["plan_type"] or "free",
+    }
+
+
+def to_cpr_account(rec):
+    """Return one account in CPR's documented account-file schema."""
+    account = {
+        "authenticationKind": "oauth",
+        "label": rec["email"] or rec["chatgpt_account_id"] or f"harbor-{rec['account_id']}",
+        "email": rec["email"] or None,
+        "userId": rec.get("chatgpt_user_id") or None,
+        "accountId": rec.get("chatgpt_account_id") or None,
+        "planType": rec.get("plan_type") or None,
+        "credentials": {
+            "schemaVersion": 2,
+            "accessToken": rec.get("access_token") or None,
+            "refreshToken": rec.get("refresh_token") or None,
+            "idToken": rec.get("id_token") or None,
+            "accessTokenExpiresAt": rec.get("expires_at") or None,
+            "nextRefreshAt": None,
+            "scopes": [],
+        },
+        "connection": {"transport": "prefer_websocket"},
+        "modelAccess": {"mode": "all", "models": []},
+    }
+    if rec.get("proxy_url"):
+        account["outboundProxyUrl"] = rec["proxy_url"]
+    return account
+
+
+def to_cpr_bundle(recs):
+    return {
+        "version": 1,
+        "exportedAt": iso_now(0),
+        "documents": [{"provider": "openai", "accounts": [to_cpr_account(r) for r in recs]}],
     }
 
 
@@ -2061,6 +2101,7 @@ def run_auto_login(account_id, target="sub2api", session_id=""):
         },
         "sub2api_json": to_sub2api_bundle([rec]),
         "cpa_json": to_cpa_json(rec),
+        "cpr_json": to_cpr_bundle([rec]),
     }
 
 
@@ -2180,6 +2221,9 @@ class Handler(BaseHTTPRequestHandler):
                         fname = f"codex-{safe_filename(r['email'])}.json"
                         zf.writestr(fname, json.dumps(to_cpa_json(r), ensure_ascii=False, indent=2))
                 return self._send_bytes(buf.getvalue(), "application/zip", f"cpa-codex-{ts}.zip")
+            if fmt == "cpr":
+                payload = json.dumps(to_cpr_bundle(recs), ensure_ascii=False, indent=2).encode("utf-8")
+                return self._send_bytes(payload, "application/json; charset=utf-8", f"cpr-openai-oauth-{ts}.json")
             else:
                 payload = json.dumps(to_sub2api_bundle(recs), ensure_ascii=False, indent=2).encode("utf-8")
                 return self._send_bytes(
@@ -2196,7 +2240,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/oauth/auth-url":
             aid = body.get("account_id")
-            target = "cpa" if str(body.get("target") or "").lower() == "cpa" else "sub2api"
+            target = normalize_export_target(body.get("target"))
             detail = None
             email = str(body.get("email") or "").strip()
             if aid is not None and str(aid).isdigit():
@@ -2233,7 +2277,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "state 校验不匹配，请确认使用了当前生成的授权链接"}, 400)
 
             aid = body.get("account_id") or sess.get("account_id") or 0
-            target = "cpa" if str(body.get("target") or sess.get("target") or "").lower() == "cpa" else "sub2api"
+            target = normalize_export_target(body.get("target") or sess.get("target"))
 
             ok_ex, tok_or_err = exchange_code_for_tokens(code, sess["code_verifier"])
             if not ok_ex:
@@ -2261,6 +2305,7 @@ class Handler(BaseHTTPRequestHandler):
                     },
                     "sub2api_json": to_sub2api_bundle([rec]),
                     "cpa_json": to_cpa_json(rec),
+                    "cpr_json": to_cpr_bundle([rec]),
                 }
             )
 
@@ -2296,7 +2341,7 @@ class Handler(BaseHTTPRequestHandler):
             aid = body.get("account_id")
             if aid is None or not str(aid).isdigit():
                 return self._send_json({"ok": False, "error": "缺少有效的 account_id"}, 400)
-            target = "cpa" if str(body.get("target") or "").lower() == "cpa" else "sub2api"
+            target = normalize_export_target(body.get("target"))
             session_id = str(body.get("session_id") or "").strip()
             res = run_auto_login(int(aid), target=target, session_id=session_id)
             return self._send_json(res, 200 if res.get("ok") else 400)
@@ -2309,7 +2354,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(res, 200 if res.get("ok") else 400)
 
         if p == "/api/oauth/export":
-            fmt = "cpa" if str(body.get("format") or "").lower() == "cpa" else "sub2api"
+            fmt = str(body.get("format") or "sub2api").lower()
+            if fmt not in ("sub2api", "cpa", "cpr"):
+                fmt = "sub2api"
             ids = body.get("ids")
             all_flag = bool(body.get("all"))
             recs = get_token_records(ids=ids, all_authorized=all_flag or not ids)
@@ -2322,6 +2369,9 @@ class Handler(BaseHTTPRequestHandler):
                     if len(recs) == 1
                     else f"cpa-codex-{time.strftime('%Y%m%d-%H%M%S')}.json"
                 )
+            elif fmt == "cpr":
+                data = to_cpr_bundle(recs)
+                fname = f"cpr-openai-oauth-{time.strftime('%Y%m%d-%H%M%S')}.json"
             else:
                 data = to_sub2api_bundle(recs)
                 fname = f"sub2api-openai-oauth-{time.strftime('%Y%m%d-%H%M%S')}.json"
